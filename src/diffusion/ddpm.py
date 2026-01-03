@@ -52,3 +52,33 @@ class SimpleDDPM:
             noise = torch.zeros_like(x_t)
         return mean + noise * 0.0  # no extra noise for stability in tiny demo
 
+    def ddim_reverse_sample(self, x_t, t, t_prev, eta=0.0):
+        """
+        DDIM sampling step from t to t_prev.
+        t, t_prev: integer scalars (indices in 0..T-1)
+        """
+        # 1. Get model prediction epsilon
+        t_tensor = torch.tensor([t], device=self.device).repeat(x_t.shape[0])
+        eps_pred = self.model(x_t, t_tensor.float())
+
+        # 2. Get alpha values
+        alpha_t = self.alphas_cum[t].view(-1, *([1]*(x_t.dim()-1)))
+        # Handle t_prev < 0 case (final step to x0)
+        if t_prev >= 0:
+            alpha_prev = self.alphas_cum[t_prev].view(-1, *([1]*(x_t.dim()-1)))
+        else:
+            alpha_prev = torch.tensor(1.0, device=self.device)
+
+        # 3. Compute predicted x0
+        pred_x0 = (x_t - (1 - alpha_t).sqrt() * eps_pred) / alpha_t.sqrt()
+        
+        # 4. Compute direction pointing to x_t
+        sigma_t = eta * ((1 - alpha_prev) / (1 - alpha_t) * (1 - alpha_t / alpha_prev)).sqrt()
+        dir_xt = (1 - alpha_prev - sigma_t**2).sqrt() * eps_pred
+
+        # 5. Compute x_{t-1}
+        noise = torch.randn_like(x_t) if eta > 0 else 0.0
+        x_prev = alpha_prev.sqrt() * pred_x0 + dir_xt + sigma_t * noise
+        return x_prev
+
+

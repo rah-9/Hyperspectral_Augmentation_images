@@ -4,11 +4,51 @@ import numpy as np
 import os
 import matplotlib.pyplot as plt
 from src.models.stu import TinySTU
+from src.models.stu_cnn import HybridSTU
 from src.models.spec_unet1d import Tiny1DUNet
 from src.models.abund_unet2d import Tiny2DUNet
 from src.diffusion.ddpm import SimpleDDPM
 from src.utils import load_synthetic, LAST_HSI_MAX
 from src.utils import approx_fcls
+
+# ---- Tile-based DDIM for memory efficiency ----
+def tile_ddim_reverse_sample(ddpm, x_t, t, t_prev, tile_size=32, overlap=8, eta=0.0):
+    """
+    Run DDIM reverse sample in tiles to avoid OOM on large images.
+    Args:
+        ddpm: SimpleDDPM instance
+        x_t: Input tensor (1, C, H, W)
+        t, t_prev: Timesteps
+        tile_size: Size of each tile
+        overlap: Overlap between tiles
+        eta: DDIM noise level
+    Returns:
+        Denoised tensor (1, C, H, W)
+    """
+    _, C, H, W = x_t.shape
+    
+    # If image is small enough, just run normally
+    if H <= tile_size and W <= tile_size:
+        return ddpm.ddim_reverse_sample(x_t, t, t_prev, eta=eta)
+    
+    stride = tile_size - overlap
+    output = torch.zeros_like(x_t)
+    counts = torch.zeros_like(x_t)
+    
+    for h_start in range(0, H, stride):
+        for w_start in range(0, W, stride):
+            h_end = min(h_start + tile_size, H)
+            w_end = min(w_start + tile_size, W)
+            h_start_adj = max(0, h_end - tile_size)
+            w_start_adj = max(0, w_end - tile_size)
+            
+            tile = x_t[:, :, h_start_adj:h_end, w_start_adj:w_end]
+            tile_out = ddpm.ddim_reverse_sample(tile, t, t_prev, eta=eta)
+            
+            output[:, :, h_start_adj:h_end, w_start_adj:w_end] += tile_out
+            counts[:, :, h_start_adj:h_end, w_start_adj:w_end] += 1
+    
+    return output / counts.clamp(min=1)
 
 # ---- Gradient utils ----
 def compute_grad_S(Y, A, S):
@@ -25,7 +65,7 @@ def compute_grad_A(Y, A, S):
     return grad.reshape(A.shape)
 
 # ---- Load models ----
-def load_models(B=None, R=None, device='cpu'):
+def load_models(B=None, R=None, device='cuda', model_type='mlp'):
     """Construct models and load checkpoints.
     If B and R are provided they are used to size the models; otherwise defaults are used.
     """
@@ -33,7 +73,14 @@ def load_models(B=None, R=None, device='cpu'):
         B = 64
     if R is None:
         R = 3
-    stu = TinySTU(B=B, R=R).to(device)
+    
+    if model_type == 'cnn':
+        stu = HybridSTU(B=B, R=R).to(device)
+        stu_path = 'checkpoints/stu_cnn.pth'
+    else:
+        stu = TinySTU(B=B, R=R).to(device)
+        stu_path = 'checkpoints/stu.pth'
+        
     spec = Tiny1DUNet(B=B, ch=32).to(device)
     abund = Tiny2DUNet(R=R, ch=32).to(device)
     # Robust checkpoint loading: accept either a dict {'model': state_dict, ...} or plain state_dict
@@ -62,8 +109,10 @@ def load_models(B=None, R=None, device='cpu'):
         except Exception as e:
             print(f"Warning: could not load state_dict from {path}: {e}")
 
-    if os.path.exists('checkpoints/stu.pth'):
-        _load_ckpt(stu, 'checkpoints/stu.pth')
+    if os.path.exists(stu_path):
+        _load_ckpt(stu, stu_path)
+    else:
+        print(f"Warning: STU checkpoint {stu_path} not found!")
     if os.path.exists('checkpoints/specdm.pth'):
         _load_ckpt(spec, 'checkpoints/specdm.pth')
     if os.path.exists('checkpoints/abunddm.pth'):
@@ -71,7 +120,7 @@ def load_models(B=None, R=None, device='cpu'):
     return stu, spec, abund
 
 # ---- Main semiblind run ----
-def semiblind_run(device='cpu', save_dir="outputs", data_path='data/synthetic'):
+def semiblind_run(device='cpu', save_dir="outputs", data_path='data/synthetic', ddim_steps=20, ddim_eta=0.0, model_type='mlp'):
     os.makedirs(save_dir, exist_ok=True)
     # load data from provided data_path and determine shapes
     hsis, abds, E_true = load_synthetic(data_path)
@@ -79,7 +128,7 @@ def semiblind_run(device='cpu', save_dir="outputs", data_path='data/synthetic'):
     _, H, W, B = hsis.shape
     R = abds.shape[-1]
     # build models sized for this dataset
-    stu, spec, abund = load_models(B=B, R=R, device=device)
+    stu, spec, abund = load_models(B=B, R=R, device=device, model_type=model_type)
     ddpm_spec = SimpleDDPM(spec, T=50, device=device)
     ddpm_abund = SimpleDDPM(abund, T=50, device=device)
 
@@ -96,7 +145,12 @@ def semiblind_run(device='cpu', save_dir="outputs", data_path='data/synthetic'):
             A_init = approx_fcls(Y, S_gt)
         except Exception:
             pix = Yt.reshape(-1, B)
-            A_init = stu(pix).cpu().numpy().reshape(H,W,R)
+            if model_type == 'cnn':
+                # CNN expects (N, B, H, W)
+                inp = Yt.permute(2, 0, 1).unsqueeze(0) # (1, B, H, W)
+                A_init = stu(inp).squeeze(0).permute(1, 2, 0).cpu().numpy() # (H, W, R)
+            else:
+                A_init = stu(pix).cpu().numpy().reshape(H,W,R)
 
     A_t = torch.from_numpy(A_init).permute(2,0,1).unsqueeze(0).float().to(device)
     S_t = torch.from_numpy(S_gt.copy()).float().to(device)
@@ -105,11 +159,37 @@ def semiblind_run(device='cpu', save_dir="outputs", data_path='data/synthetic'):
     T = 30
     sigma2 = 0.01
     # smaller learning rate for spectra and scale updates by sigma2 to avoid saturation
-    lr_A, lr_S = 1e-2, 1e-3
-    for t in range(T-1, -1, -1):
-        # DDPM reverse step for abundances
+    # Reduced LRs for stability with new models
+    lr_A, lr_S = 1e-3, 1e-4
+    # DDIM sampling schedule
+    # Create a sequence of timesteps: [T-1, ..., 0] but strided
+    # e.g. if T=50, ddim_steps=10 -> [45, 40, 35, ..., 0] approx
+    # We'll use a simple linspace for the indices
+    total_steps = ddpm_abund.T  # 50
+    # Ensure ddim_steps <= total_steps
+    ddim_steps = min(ddim_steps, total_steps)
+    
+    # t_seq is the list of timesteps to visit (high to low)
+    # e.g. [49, 39, 29, 19, 9, 0] if steps=6 and T=50
+    t_seq = np.linspace(total_steps-1, 0, ddim_steps).astype(int)
+    # Already in descending order, no need to flip!
+    
+    # We need pairs (t, t_prev)
+    # For the last step, t_prev = -1
+    
+    print(f"Running Semiblind Sampler with DDIM ({ddim_steps} steps)...")
+
+    for i in range(len(t_seq)):
+        t = t_seq[i]
+        if i < len(t_seq) - 1:
+            t_prev = t_seq[i+1]
+        else:
+            t_prev = -1
+            
+        # DDPM/DDIM reverse step for abundances (tile-based to avoid OOM)
         with torch.no_grad():
-            A_t = ddpm_abund.reverse_sample(A_t, t)
+            # Use tile-based DDIM step for memory efficiency on large images
+            A_t = tile_ddim_reverse_sample(ddpm_abund, A_t, t, t_prev, tile_size=32, overlap=8, eta=ddim_eta)
 
         # convert to numpy for likelihood gradient computation
         A_np = A_t.squeeze(0).permute(1,2,0).cpu().numpy()  # (H, W, R)
@@ -127,7 +207,7 @@ def semiblind_run(device='cpu', save_dir="outputs", data_path='data/synthetic'):
         with torch.no_grad():
             newS = []
             for r in range(S_t.shape[0]):
-                s_vec = ddpm_spec.reverse_sample(S_t[r:r+1], t)
+                s_vec = ddpm_spec.ddim_reverse_sample(S_t[r:r+1], t, t_prev, eta=ddim_eta)
                 newS.append(s_vec)
             S_t = torch.cat(newS, dim=0)
 
@@ -136,6 +216,11 @@ def semiblind_run(device='cpu', save_dir="outputs", data_path='data/synthetic'):
         gS = compute_grad_S(Y, A_np, S_np)
         S_np = np.clip(S_np + lr_S * gS * sigma2, 0.0, 1.0)
         S_t = torch.from_numpy(S_np).float().to(device)
+        
+        # Debug NaNs
+        if torch.isnan(A_t).any() or torch.isnan(S_t).any():
+            print(f"NaN detected at step {i} (t={t})! Stopping early.")
+            break
 
     A_final = A_t.squeeze(0).permute(1,2,0).cpu().numpy()
     S_final = S_t.cpu().numpy()
@@ -222,8 +307,12 @@ def semiblind_run(device='cpu', save_dir="outputs", data_path='data/synthetic'):
         print('Refinement failed:', e)
 
     # Choose the better reconstruction (lower MSE) between sampler and LS
+    # Choose the better reconstruction (lower MSE) between sampler and LS
     try:
-        if mse_ls < mse:
+        # Handle NaN: if sampler MSE is nan, prefer LS
+        sampler_is_valid = not np.isnan(mse)
+        
+        if (not sampler_is_valid) or (mse_ls < mse):
             print(f"LS reconstruction better (MSE {mse_ls:.6f} < sampler {mse:.6f}). Saving LS as main outputs.")
             # replace main outputs with LS versions
             chosen_A = A_ls
