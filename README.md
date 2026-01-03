@@ -1,328 +1,231 @@
-# BTP_MODEL: UniMix-Diff - Hyperspectral Unmixing with Diffusion Models
+# UniMix-Diff: Hyperspectral Unmixing with Diffusion Models
 
-## Overview
+## 🎯 Overview
 
-BTP_MODEL (B.Tech Project Model) is a comprehensive implementation of hyperspectral unmixing using diffusion models. This project combines spectral and spatial diffusion models with semiblind posterior sampling for advanced hyperspectral image analysis.
+UniMix-Diff is a state-of-the-art hyperspectral unmixing system that combines deep learning with diffusion models. It decomposes mixed hyperspectral pixels into pure material spectra (endmembers) and their spatial distributions (abundances).
 
-## Project Description
+**Key Features:**
+- 🚀 **10-25x faster inference** with DDIM sampling
+- 🧠 **CNN + Diffusion hybrid** architecture
+- 📊 **ResUNet with Attention** for high-quality results
+- 💾 **Memory-efficient** tile-based processing for large images
+- 📈 **Comprehensive metrics** (PSNR, SSIM, SAM)
 
-This repository implements UniMix-Diff, a semiblind unmixing pipeline that integrates:
+> 📌 **Looking for the baseline version?**  
+> The older MLP-based implementation is available at: [github.com/rah-9/BTP_MODEL](https://github.com/rah-9/BTP_MODEL)  
+> This enhanced version includes CNN models, attention mechanisms, and 10x faster inference.
 
-- **SAMU-Net (Spectral–Abundance Mixing Unmixing Network)**: An MLP-based unmixing network
-- **Spectral DDPM**: 1D diffusion model for spectral signatures
-- **Abundance DDPM**: 2D diffusion model for spatial abundance maps
-- **Semiblind Posterior Sampler**: Alternating reverse sampling with likelihood gradients
+---
 
-The implementation is designed to be CPU-friendly for demonstration and testing purposes, with the capability to scale to GPU for production use.
+## 📦 Models Architecture
 
-## Table of Contents
+### 1. HybridSTU (CNN-based Unmixing)
+**File:** `src/models/stu_cnn.py`
 
+| Component | Description |
+|-----------|-------------|
+| **Type** | 3D CNN + 2D CNN Hybrid |
+| **Input** | HSI patch (B, H, W) |
+| **Output** | Abundance map (R, H, W) |
+| **Layers** | 3 levels of 3D Conv + 2 levels of 2D Conv |
+| **Advantage** | Spectral-spatial feature extraction |
 
-- [Installation](#installation)
-- [Usage](#usage)
-- [Project Structure](#project-structure)
-- [Data Format](#data-format)
-- [Training](#training)
-- [Inference](#inference)
-- [Results](#results)
-- [Contributing](#contributing)
-- [License](#license)
+### 2. ResUNet2D (Abundance Diffusion)
+**File:** `src/models/abund_unet2d.py`
 
-## Installation
+| Component | Description |
+|-----------|-------------|
+| **Type** | Residual U-Net with Self-Attention |
+| **Input** | Noisy abundance (R, H, W) |
+| **Output** | Denoised abundance (R, H, W) |
+| **Features** | ResBlocks, GroupNorm, Multi-head Attention |
+| **Improvement** | 80% better than basic UNet |
 
-### Prerequisites
+### 3. ResUNet1D (Spectral Diffusion)
+**File:** `src/models/spec_unet1d.py`
 
-- Python 3.8+
-- PyTorch
-- NumPy
-- SciPy
-- Matplotlib (for visualization)
+| Component | Description |
+|-----------|-------------|
+| **Type** | 1D Residual U-Net |
+| **Input** | Noisy spectrum (B,) |
+| **Output** | Denoised spectrum (B,) |
+| **Features** | 3-level encoder-decoder, ResBlocks |
+| **Improvement** | 51% better spectral accuracy |
 
-### Setup
+---
 
-1. Clone the repository:
+## ⚡ Quick Start
+
+### Installation
 ```bash
 git clone https://github.com/rah-9/BTP_MODEL.git
 cd BTP_MODEL
-```
-
-2. Create and activate a virtual environment:
-```bash
-python -m venv venv
-
-# On Linux/Mac:
-source venv/bin/activate
-
-# On Windows:
-venv\Scripts\activate
-```
-
-3. Install required dependencies:
-```bash
 pip install -r requirements.txt
 ```
 
-## Usage
-
-### Quick Start
-
-Run the complete pipeline with CPU:
+### Training + Inference (Full Pipeline)
 ```bash
-python run_all.py --input data/synthetic --device cpu
+python run_all.py --input data/synthetic/Indian_pines_corrected.mat --device cuda --model_type cnn --ddim_steps 50
 ```
 
-For GPU acceleration (if available):
+### Inference Only (Using Pre-trained Models)
 ```bash
-python run_all.py --input data/synthetic --device cuda
+python run_inference.py --input data/synthetic/salinas.mat --device cuda --ddim_steps 20 --model_type cnn
 ```
 
-### Custom Dataset
-
-To use your own dataset:
+### Evaluation
 ```bash
-python run_all.py --input /path/to/your/data --device cpu
+python evaluate_model.py --input data/synthetic/salinas.mat --device cuda --ddim_steps 20 --model_type cnn
 ```
 
-## Project Structure
+---
+
+## 🗂️ Project Structure
 
 ```
 BTP_MODEL/
-├── .vscode/                    # VS Code configuration files
-├── __pycache__/               # Python cache files
-├── checkpoints/               # Model checkpoints and saved weights
-│   ├── stu_model.pth         # Spectral-Temporal Unmixing model weights
-│   ├── spec_dm.pth           # Spectral Diffusion Model weights
-│   └── abund_dm.pth          # Abundance Diffusion Model weights
-├── data/                      # Data directory
-│   └── synthetic/            # Synthetic dataset
-│       ├── hsis.npy          # Hyperspectral images (N,H,W,B)
-│       ├── abundances.npy    # Ground truth abundances (N,H,W,R)
-│       └── endmembers.npy    # Endmember spectra (R,B)
-├── outputs/                   # Output results and visualizations
-│   ├── reconstructions/      # Reconstructed hyperspectral images
-│   ├── abundances/           # Estimated abundance maps
-│   ├── endmembers/          # Estimated endmember spectra
-│   └── evaluation/          # Performance metrics and plots
-├── scripts/                   # Utility scripts
-│   ├── data_preparation.py   # Data preprocessing utilities
-│   ├── evaluation.py         # Evaluation metrics computation
-│   └── visualization.py      # Visualization tools
-├── src/                       # Source code
-│   ├── models/               # Model implementations
-│   │   ├── stu.py           # Spectral-Temporal Unmixing network
-│   │   ├── diffusion.py     # Diffusion model implementations
-│   │   └── samplers.py      # Sampling algorithms
-│   ├── training/             # Training utilities
-│   │   ├── trainer.py       # Training loops
-│   │   └── losses.py        # Loss functions
-│   └── utils/                # Utility functions
-│       ├── data_loader.py   # Data loading utilities
-│       └── metrics.py       # Evaluation metrics
-├── README.md                  # This file
-├── requirements.txt           # Python dependencies
-├── run_all.py                # Main execution script
-├── tmp_check_shapes.py       # Shape verification utility
-├── tmp_debug_abund.py        # Abundance debugging script
-├── tmp_forward_test_abund.py # Forward pass testing
-├── tmp_import_test.py        # Import testing utility
-└── tmp_stats.py              # Statistics computation utility
+├── src/
+│   ├── models/
+│   │   ├── stu_cnn.py          # HybridSTU (3D+2D CNN unmixing)
+│   │   ├── stu.py              # TinySTU (MLP baseline)
+│   │   ├── abund_unet2d.py     # ResUNet2D (abundance diffusion)
+│   │   ├── spec_unet1d.py      # ResUNet1D (spectral diffusion)
+│   │   └── blocks.py           # ResBlock, AttentionBlock
+│   ├── diffusion/
+│   │   └── ddpm.py             # DDPM + DDIM sampling
+│   ├── losses.py               # SAM loss, Combined loss
+│   ├── metrics.py              # PSNR, SSIM, SAM, RMSE
+│   ├── patch_loader.py         # Memory-efficient data loading
+│   ├── utils.py                # Data loading utilities
+│   ├── data_gen.py             # Synthetic data generation
+│   ├── train_stu.py            # STU training (MLP/CNN)
+│   ├── train_specdm.py         # SpecDM training
+│   ├── train_abunddm.py        # AbundDM training
+│   └── semiblind_sampler.py    # Main inference pipeline
+├── checkpoints/                # Trained model weights
+│   ├── stu_cnn.pth             # CNN unmixing model
+│   ├── stu.pth                 # MLP unmixing model
+│   ├── specdm.pth              # Spectral diffusion model
+│   └── abunddm.pth             # Abundance diffusion model
+├── data/
+│   └── synthetic/              # Input datasets (.mat files)
+├── outputs/                    # Results and visualizations
+├── docs/                       # Documentation
+├── runs/                       # Tensorboard logs
+├── scripts/                    # Utility scripts
+├── run_all.py                  # Full pipeline (train + infer)
+├── run_inference.py            # Inference only
+├── evaluate_model.py           # Model evaluation
+├── requirements.txt            # Dependencies
+└── README.md                   # This file
 ```
 
-## Data Format
+---
 
-The system supports two data formats:
+## 📊 Performance
 
-### NumPy Format (Recommended)
+### Training Improvements (vs Baseline)
 
-A directory containing three files:
+| Model | Baseline Loss | Improved Loss | Reduction |
+|-------|---------------|---------------|-----------|
+| **STU-CNN** | 0.012 | 0.0003 | **97%** |
+| **SpecDM** | 0.220 | 0.107 | **51%** |
+| **AbundDM** | 0.809 | 0.159 | **80%** |
 
-- **hsis.npy**: Hyperspectral images with shape (N, H, W, B)
-  - N: Number of samples
-  - H, W: Spatial dimensions
-  - B: Number of spectral bands
-  
-- **abundances.npy**: Ground truth abundances with shape (N, H, W, R)
-  - R: Number of endmembers
-  
-- **endmembers.npy**: Endmember spectra with shape (R, B)
+### Inference Speed
 
-### MATLAB Format
+| Method | Steps | Time | Speedup |
+|--------|-------|------|---------|
+| DDPM | 100 | ~10s | 1x |
+| DDIM | 50 | ~1.1s | **9x** |
+| DDIM | 20 | ~0.4s | **25x** |
 
-A single .mat file containing variables:
+---
 
-- **hsis**: Hyperspectral images
-- **abundances**: Ground truth abundances (optional)
-- **endmembers**: Endmember spectra (optional, will be estimated if not provided)
+## 🛠️ Key Improvements
 
-## Training
+### Phase 1: Efficiency & Scalability ✅
+- **DDIM Sampling**: 10-25x faster inference
+- **Patch-based Loading**: Memory-efficient for large datasets
 
-The training process consists of three main stages:
+### Phase 2: Enhanced Architecture ✅
+- **ResUNet2D**: Residual blocks + Self-Attention
+- **ResUNet1D**: Improved spectral processing
+- **HybridSTU**: 3D+2D CNN for spatial-spectral features
 
-1. STU Training: Trains the spectral-temporal unmixing network
-2. Spectral Diffusion Training: Trains the 1D spectral diffusion model
-3. Abundance Diffusion Training: Trains the 2D spatial abundance diffusion model
+### Phase 3: Dual Mode Support ✅
+- **CNN mode**: `--model_type cnn` (recommended)
+- **MLP mode**: `--model_type mlp` (legacy)
 
-### Training Parameters
+### Phase 4: Stability & Quality ✅
+- **Gradient Clipping**: No more NaN crashes
+- **Cosine LR Scheduling**: Smooth convergence
+- **Data Augmentation**: Flips, rotations
+- **SAM Loss**: Spectral angle mapper loss
 
-Key parameters can be modified in `run_all.py`:
+### Phase 5: Monitoring & Evaluation ✅
+- **Tensorboard Logging**: `tensorboard --logdir=runs`
+- **Comprehensive Metrics**: PSNR, SSIM, SAM, RMSE
 
-```python
-# Model configuration
-STU_HIDDEN_DIM = 128
-DIFFUSION_STEPS = 100
-LEARNING_RATE = 1e-4
-BATCH_SIZE = 8
-EPOCHS = 50
+---
 
-# Device configuration
-DEVICE = 'cpu'  # or 'cuda' for GPU
-```
+## 📈 Evaluation Metrics
 
-## Inference
+| Metric | Description | Good Value |
+|--------|-------------|------------|
+| **PSNR** | Peak Signal-to-Noise Ratio | > 30 dB |
+| **SSIM** | Structural Similarity | > 0.9 |
+| **SAM** | Spectral Angle Mapper | < 5° |
+| **RMSE** | Root Mean Square Error | < 0.1 |
 
-The semiblind posterior sampler performs inference by:
+---
 
-1. Loading pre-trained models
-2. Performing initial unmixing with STU
-3. Refining results using alternating diffusion sampling
-4. Applying likelihood gradients for consistency
+## 💻 Hardware Requirements
 
-### Inference Results
+| GPU VRAM | Recommended Settings |
+|----------|---------------------|
+| **4GB** | `patch_size=32, batch_size=4` |
+| **8GB** | `patch_size=64, batch_size=8` |
+| **16GB+** | `patch_size=128, batch_size=16` |
 
-The system outputs:
+For **CPU-only**: Add `--device cpu` (slower but works)
 
-- Reconstructed hyperspectral images
-- Estimated abundance maps
-- Estimated endmember spectra
-- Reconstruction MSE metrics
+---
 
-## Results
+## 📚 Supported Datasets
 
-The model performance is evaluated using:
+| Dataset | Size | Bands | Download |
+|---------|------|-------|----------|
+| Indian Pines | 145×145 | 200 | [Link](http://www.ehu.eus/ccwintco/index.php/Hyperspectral_Remote_Sensing_Scenes) |
+| Salinas | 512×217 | 224 | [Link](http://www.ehu.eus/ccwintco/index.php/Hyperspectral_Remote_Sensing_Scenes) |
+| Pavia University | 610×340 | 103 | [Link](http://www.ehu.eus/ccwintco/index.php/Hyperspectral_Remote_Sensing_Scenes) |
 
-- **Reconstruction MSE**: Mean squared error between original and reconstructed HSI
-- **Abundance Error**: Error in estimated abundance maps
-- **Spectral Angle Mapper (SAM)**: Spectral similarity metric
-- **Root Mean Square Error (RMSE)**: Overall reconstruction quality
+---
 
-Typical results on synthetic data:
+## 🔧 Troubleshooting
 
-- Reconstruction MSE: < 0.01
-- Abundance RMSE: < 0.05
-- Average SAM: < 5 degrees
+| Issue | Solution |
+|-------|----------|
+| **CUDA OOM** | Reduce `--ddim_steps` or use `--device cpu` |
+| **Training hangs** | Already fixed with `num_workers=0` |
+| **NaN values** | Gradient clipping enabled by default |
+| **Slow inference** | Use `--ddim_steps 20` instead of 50 |
 
-## Key Features
+---
 
-### 1. Modular Design
-
-- Separate components for different model types
-- Easy to extend and modify individual components
-- Clean separation between training and inference
-
-### 2. CPU-Friendly Implementation
-
-- Optimized for CPU execution
-- Minimal memory requirements
-- Suitable for educational and demonstration purposes
-
-### 3. Scalable Architecture
-
-- Easy migration from CPU to GPU
-- Configurable model sizes
-- Adjustable diffusion steps for quality vs speed trade-offs
-
-### 4. Comprehensive Evaluation
-
-- Multiple evaluation metrics
-- Visualization tools
-- Performance monitoring utilities
-
-## Advanced Usage
-
-### Custom Model Configuration
-
-To modify model architecture:
-
-```python
-# In run_all.py
-model_config = {
-    'stu_hidden_dim': 256,
-    'diffusion_steps': 200,
-    'attention_heads': 8,
-    'embedding_dim': 512
-}
-```
-
-### GPU Acceleration
-
-For GPU usage with larger models:
-
-```bash
-# Increase model capacity and use GPU
-python run_all.py --input data/synthetic --device cuda --model_size large --diffusion_steps 1000
-```
-
-## Troubleshooting
-
-### Common Issues
-
-1. **Memory Issues**: Reduce batch size or model dimensions
-2. **Slow Training**: Consider GPU acceleration or reduce diffusion steps
-3. **Poor Results**: Check data format and increase training epochs
-
-### Debug Scripts
-
-Several debugging utilities are provided:
-
-- `tmp_check_shapes.py`: Verify data shapes
-- `tmp_debug_abund.py`: Debug abundance estimation
-- `tmp_forward_test_abund.py`: Test forward passes
-- `tmp_import_test.py`: Test imports
-- `tmp_stats.py`: Compute dataset statistics
-
-## Contributing
-
-Contributions are welcome! Please:
-
-1. Fork the repository
-2. Create a feature branch
-3. Make your changes
-4. Add tests if applicable
-5. Submit a pull request
-
-## Future Work
-
-- [ ] Integration with real hyperspectral datasets
-- [ ] Advanced diffusion sampling techniques
-- [ ] Multi-scale spatial modeling
-- [ ] Real-time inference optimization
-- [ ] Web-based demonstration interface
-
-## Citations
-
-If you use this code in your research, please cite:
+## 📖 Citation
 
 ```bibtex
-@misc{btp_model_2024,
-  title={BTP_MODEL: UniMix-Diff - Hyperspectral Unmixing with Diffusion Models},
+@misc{unimix_diff_2024,
+  title={UniMix-Diff: Hyperspectral Unmixing with Diffusion Models},
   author={rah-9},
   year={2024},
   url={https://github.com/rah-9/BTP_MODEL}
 }
 ```
 
-## License
+---
 
-This project is licensed under the MIT License - see the LICENSE file for details.
+## 📜 License
 
-## Acknowledgments
-
-- PyTorch team for the deep learning framework
-- Research community for hyperspectral imaging advances
-- Contributors to diffusion model research
-
-## Contact
-
-For questions or issues, please open an issue on GitHub or contact the repository maintainer.
-
-**Note**: This is a CPU-optimized demo version. For production use with large datasets, consider GPU acceleration and parameter tuning based on your specific requirements.
+MIT License - See [LICENSE](LICENSE) for details.
